@@ -1,0 +1,7 @@
+## Interface: 11200
+## Title: HUNT4PARTY
+## Notes: Auto-click LFG confirm button with toggle
+## Author: you
+## Version: 1.0
+## SavedVariables: H4PDB
+hunt4party.lua
