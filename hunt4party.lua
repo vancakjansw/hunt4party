@@ -26,7 +26,8 @@ end
 -- DB.pos      -> { point, relFrame, relPoint, xOff, yOff } for the button
 -- DB.debug    -> bool (optional)
 
-if DB.enabled == nil then DB.enabled = false end
+-- Always start disabled on login, regardless of previous state
+DB.enabled = false
 if DB.pos == nil then DB.pos = nil end
 if DB.debug == nil then DB.debug = false end
 
