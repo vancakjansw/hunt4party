@@ -1,7 +1,7 @@
 -- hunt4party.lua
 -- H4P - auto-accept LFG ready popup for WoW 1.12 / Turtle
--- Movable toggle button. Drag with left button. Click to toggle.
--- Auto-disables when you join a party.
+-- Perf-friendly: throttled scan + OnShow hook (no per-frame spam).
+-- Movable toggle button (left-drag). Starts centered. Auto-disables in party.
 
 -- TOC must have:
 -- ## SavedVariables: H4PDB
@@ -22,46 +22,49 @@ end
 ------------------------------------------------------------
 -- Saved / runtime state
 ------------------------------------------------------------
--- DB.enabled  -> bool (persisted: whether user last left it on)
--- DB.pos      -> { point, relFrame, relPoint, xOff, yOff } for the button
--- DB.debug    -> bool (optional)
-
--- Always start disabled on login, regardless of previous state
-DB.enabled = false
+-- DB.enabled  -> bool (persisted user's choice)
+-- DB.pos      -> { point, relFrame, relPoint, xOff, yOff }
+-- DB.debug    -> bool
+if DB.enabled == nil then DB.enabled = false end
 if DB.pos == nil then DB.pos = nil end
 if DB.debug == nil then DB.debug = false end
 
-local enabled        = false         -- current runtime (can be forced off)
-local minimapButton  = nil
+local enabled       = false
+local minimapButton = nil
 
--- 1.12-safe textures that always exist
+-- 1.12-safe textures
 local ENABLED_TEXTURE  = "Interface\\Minimap\\UI-Minimap-ZoomInButton-Up"
 local DISABLED_TEXTURE = "Interface\\Minimap\\UI-Minimap-ZoomOutButton-Up"
 
 ------------------------------------------------------------
--- Core: try to click the dungeon/queue ready confirmation
+-- Internal: safe-get the confirm button
 ------------------------------------------------------------
-local function ForceClickReady()
-    if not enabled then return end
+local function GetConfirmButton()
+    return getglobal("LFTGroupReadyFrameConfirmButton")
+end
 
-    local btn = getglobal("LFTGroupReadyFrameConfirmButton")
+------------------------------------------------------------
+-- Click logic (single, safe)
+------------------------------------------------------------
+local function TryClickConfirm(btn)
+    if not enabled then return end
     if not btn then return end
 
-    -- Is the ready-confirm button visible?
     if btn.IsVisible then
         local v = btn:IsVisible()
-        if v ~= 1 and v ~= true then
-            return
+        -- (avoid 'and' here to dodge encoding issues)
+        if v ~= 1 then
+            if v ~= true then
+                return
+            end
         end
     end
 
-    -- Try the exact thing you verified works:
     if btn.Click then
         btn:Click()
         return
     end
 
-    -- Fallback: simulate its OnClick script
     if btn.GetScript then
         local onClick = btn:GetScript("OnClick")
         if onClick then
@@ -71,20 +74,81 @@ local function ForceClickReady()
 end
 
 ------------------------------------------------------------
--- Updater frame: runs every frame and spams ForceClickReady()
+-- Hook the button's OnShow once (if possible)
 ------------------------------------------------------------
-local updaterFrame = CreateFrame("Frame")
-updaterFrame:SetScript("OnUpdate", function()
+local hookedBtn -- remember last hooked reference
+local function EnsureOnShowHook()
     if not enabled then return end
-    ForceClickReady()
+    local btn = GetConfirmButton()
+    if not btn then return end
+
+    -- If already hooked this object, skip
+    if btn == hookedBtn and btn._h4pHooked then return end
+
+    -- Hook its OnShow (vanilla-style replace, preserving old if present)
+    local oldOnShow = btn.GetScript and btn:GetScript("OnShow") or nil
+    if btn.SetScript then
+        btn:SetScript("OnShow", function()
+            if oldOnShow then oldOnShow() end
+            -- Defer one frame using an OnUpdate single-shot to avoid timing edge cases
+            local once = CreateFrame("Frame")
+            local ran = false
+            once:SetScript("OnUpdate", function()
+                if ran then return end
+                ran = true
+                TryClickConfirm(btn)
+                once:SetScript("OnUpdate", nil)
+                once:Hide()
+            end)
+        end)
+        btn._h4pHooked = true
+        hookedBtn = btn
+        if DB.debug then H4PMsg("H4P: Hooked OnShow on confirm button.") end
+    end
+end
+
+------------------------------------------------------------
+-- Throttled scanner (very cheap)
+-- Scans every scanInterval seconds to (a) hook button if found, (b) click if already visible.
+------------------------------------------------------------
+local scanFrame = CreateFrame("Frame")
+local scanElapsed = 0
+local scanInterval = 0.25 -- seconds (tune if desired)
+
+scanFrame:SetScript("OnUpdate", function()
+    if not enabled then return end
+    local dt = arg1 or 0
+    scanElapsed = scanElapsed + dt
+    if scanElapsed < scanInterval then return end
+    scanElapsed = 0
+
+    -- If we’re grouped, ensure disabled (safety)
+    if GetNumPartyMembers and GetNumPartyMembers() > 0 then
+        if enabled then
+            enabled = false
+            DB.enabled = false
+            if minimapButton then
+                minimapButton:SetNormalTexture(DISABLED_TEXTURE)
+                minimapButton:SetPushedTexture(DISABLED_TEXTURE)
+            end
+            H4PMsg("Party detected → auto-confirm DISABLED for safety.", 1, 1, 0)
+        end
+        return
+    end
+
+    local btn = GetConfirmButton()
+    if btn then
+        EnsureOnShowHook()
+        -- If already visible right now, click once
+        TryClickConfirm(btn)
+    end
 end)
 
 ------------------------------------------------------------
--- Helpers: update the minimap button icon visual
+-- Visual state
 ------------------------------------------------------------
 local function UpdateButtonTexture()
     if not minimapButton then return end
-
     if enabled then
         minimapButton:SetNormalTexture(ENABLED_TEXTURE)
         minimapButton:SetPushedTexture(ENABLED_TEXTURE)
@@ -95,15 +159,11 @@ local function UpdateButtonTexture()
 end
 
 ------------------------------------------------------------
--- Check if we're in a party and, if so, force-disable
--- We call this on login and anytime party changes
+-- Enable / disable / toggle
 ------------------------------------------------------------
 local function CheckPartyAndMaybeDisable()
-    -- Vanilla/Turtle-style API:
-    -- GetNumPartyMembers() returns >0 if you're actually in a party.
     if GetNumPartyMembers and GetNumPartyMembers() > 0 then
         if enabled then
-            -- We do NOT clear DB.enabled here; we only turn off runtime.
             enabled = false
             UpdateButtonTexture()
             H4PMsg("Party detected → auto-confirm DISABLED for safety.", 1, 1, 0)
@@ -111,15 +171,11 @@ local function CheckPartyAndMaybeDisable()
     end
 end
 
-------------------------------------------------------------
--- Turn ON / OFF / TOGGLE
-------------------------------------------------------------
 local function EnableAddon()
     enabled = true
     DB.enabled = true
     UpdateButtonTexture()
     H4PMsg("Auto-confirm ENABLED", 0, 1, 0)
-    -- Immediately check if we should actually be allowed to stay enabled:
     CheckPartyAndMaybeDisable()
 end
 
@@ -131,19 +187,11 @@ local function DisableAddon()
 end
 
 local function ToggleAddon()
-    if enabled then
-        DisableAddon()
-    else
-        EnableAddon()
-    end
+    if enabled then DisableAddon() else EnableAddon() end
 end
 
 ------------------------------------------------------------
--- Minimap-style button (but really just a movable UI button)
--- Classic 1.12 handler style using `this` and `arg1`
--- Now:
---   - Starts in CENTER of screen on first run.
---   - You can drag it anywhere on screen (left-drag).
+-- Movable button (classic this/arg1), starts CENTER
 ------------------------------------------------------------
 local function CreateMinimapButton()
     if minimapButton then return end
@@ -165,7 +213,6 @@ local function CreateMinimapButton()
     button:SetNormalTexture(DISABLED_TEXTURE)
     button:SetPushedTexture(DISABLED_TEXTURE)
 
-    -- Simple dark background so it stands out
     if not button.bg then
         local bg = button:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints(button)
@@ -173,39 +220,27 @@ local function CreateMinimapButton()
         button.bg = bg
     end
 
-    -- restored position OR default center of screen
     button:ClearAllPoints()
     if DB.pos and DB.pos[1] then
         button:SetPoint(DB.pos[1], DB.pos[2], DB.pos[3], DB.pos[4], DB.pos[5])
     else
-        -- your request: default to center of screen
-        button:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        button:SetPoint("CENTER", UIParent, "CENTER", 0, 0) -- start center (requested)
     end
 
-    --------------------------------------------------------
-    -- DRAGGING (left button)
-    --------------------------------------------------------
+    -- Drag
     button:SetScript("OnDragStart", function()
-        if arg1 == "LeftButton" then
-            this:StartMoving()
-        end
+        if arg1 == "LeftButton" then this:StartMoving() end
     end)
-
     button:SetScript("OnDragStop", function()
         this:StopMovingOrSizing()
-        -- Save absolute anchor for next login
         local p, rel, relPoint, x, y = this:GetPoint()
         DB.pos = { p, rel, relPoint, x, y }
         if DB.debug then
-            H4PMsg("H4P: saved position: "..tostring(p)..","..tostring(rel)..","..tostring(relPoint)..","..tostring(x)..","..tostring(y), 1, 1, 0)
+            H4PMsg("Saved position: "..tostring(p)..","..tostring(rel)..","..tostring(relPoint)..","..tostring(x)..","..tostring(y), 1, 1, 0)
         end
     end)
 
-    --------------------------------------------------------
-    -- CLICK BEHAVIOR
-    -- Left click: toggle enabled / disabled
-    -- Right click: info / debug
-    --------------------------------------------------------
+    -- Clicks
     button:SetScript("OnClick", function()
         if arg1 == "LeftButton" then
             ToggleAddon()
@@ -218,9 +253,7 @@ local function CreateMinimapButton()
         end
     end)
 
-    --------------------------------------------------------
-    -- TOOLTIP
-    --------------------------------------------------------
+    -- Tooltip
     button:SetScript("OnEnter", function()
         GameTooltip:SetOwner(this, "ANCHOR_LEFT")
         GameTooltip:ClearLines()
@@ -234,28 +267,19 @@ local function CreateMinimapButton()
         end
         GameTooltip:Show()
     end)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    button:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- sync icon now
     UpdateButtonTexture()
 end
 
 ------------------------------------------------------------
--- Slash command /h4p (classic 1.12 style: receives msg string)
+-- Slash command /h4p (classic 1.12: receives msg string)
 ------------------------------------------------------------
 SLASH_H4P1 = "/h4p"
 SlashCmdList["H4P"] = function(msg)
-    if type(msg) ~= "string" then
-        msg = ""
-    end
-
-    -- trim whitespace vanilla-style
+    if type(msg) ~= "string" then msg = "" end
     msg = gsub(msg, "^%s*(.-)%s*$", "%1")
     msg = strlower(msg or "")
-
     if msg == "on" then
         EnableAddon()
     elseif msg == "off" then
@@ -276,8 +300,6 @@ initFrame:SetScript("OnEvent", function()
     H4PDB = H4PDB or {}
     DB = H4PDB
 
-    -- On login we want runtime `enabled` to reflect DB.enabled,
-    -- but we also want to enforce "disable if already in party".
     if event == "PLAYER_LOGIN" then
         enabled = DB.enabled and true or false
 
@@ -291,11 +313,13 @@ initFrame:SetScript("OnEvent", function()
         end
         H4PMsg("Use /h4p to toggle.")
 
-        -- Immediately check if we're already in a party and should force-disable.
+        -- If already grouped, force it off
         CheckPartyAndMaybeDisable()
+
+        -- Prime the hook as soon as the button exists (low-cost)
+        EnsureOnShowHook()
     end
 
-    -- Anytime party changes, run check.
     if event == "PARTY_MEMBERS_CHANGED" then
         CheckPartyAndMaybeDisable()
     end
