@@ -16,3 +16,19 @@ A Caveat from the Guildmaster
 
 Go forth — may your queues be brief and your loot plentiful.
 
+## Version History
+
+### Version 1.3
+- **New**: Addon can now be enabled and used while already in a party
+- Auto-disables when first joining a party (safety feature)
+- Can be manually re-enabled while in party using `/h4p on` or the toggle button
+
+### Version 1.2
+- Auto-click LFG ready confirmation popup
+- Movable toggle button (drag with left-click, remembers position)
+- Auto-disables when joining a party (safety feature)
+- Can be manually re-enabled while in party if needed
+- Slash commands: `/h4p`, `/h4p on`, `/h4p off`
+- Auto-enables when clicking the LFG main button
+- Performance optimized with throttled scanning
+- Compatible with WoW 1.12 / Turtle WoW

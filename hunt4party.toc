@@ -2,6 +2,6 @@
 ## Title: HUNT4PARTY
 ## Notes: Auto-click LFG confirm button with toggle
 ## Author: you
-## Version: 1.2
+## Version: 1.3
 ## SavedVariables: H4PDB
 hunt4party.lua
