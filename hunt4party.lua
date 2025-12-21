@@ -32,6 +32,9 @@ if DB.debug == nil then DB.debug = false end
 local enabled       = false
 local minimapButton = nil
 
+-- Forward declarations
+local EnsureMainButtonHook
+
 -- 1.12-safe textures
 local ENABLED_TEXTURE  = "Interface\\Minimap\\UI-Minimap-ZoomInButton-Up"
 local DISABLED_TEXTURE = "Interface\\Minimap\\UI-Minimap-ZoomOutButton-Up"
@@ -114,16 +117,19 @@ end
 local scanFrame = CreateFrame("Frame")
 local scanElapsed = 0
 local scanInterval = 0.25 -- seconds (tune if desired)
+local wasInParty = false -- track previous party state
 
 scanFrame:SetScript("OnUpdate", function()
-    if not enabled then return end
     local dt = arg1 or 0
     scanElapsed = scanElapsed + dt
     if scanElapsed < scanInterval then return end
     scanElapsed = 0
 
-    -- If we’re grouped, ensure disabled (safety)
-    if GetNumPartyMembers and GetNumPartyMembers() > 0 then
+    -- Check if we're in a party now
+    local inParty = GetNumPartyMembers and GetNumPartyMembers() > 0
+    
+    -- Only auto-disable when transitioning from "not in party" to "in party"
+    if inParty and not wasInParty then
         if enabled then
             enabled = false
             DB.enabled = false
@@ -133,8 +139,16 @@ scanFrame:SetScript("OnUpdate", function()
             end
             H4PMsg("Party detected → auto-confirm DISABLED for safety.", 1, 1, 0)
         end
-        return
     end
+    
+    -- Update party state tracking
+    wasInParty = inParty
+    
+    -- If we're in party and disabled, don't do anything else
+    if inParty then return end
+    
+    -- Only continue scanning if enabled
+    if not enabled then return end
 
     local btn = GetConfirmButton()
     if btn then
@@ -142,6 +156,9 @@ scanFrame:SetScript("OnUpdate", function()
         -- If already visible right now, click once
         TryClickConfirm(btn)
     end
+
+    -- Try to hook LFTFrameMainButton
+    EnsureMainButtonHook()
 end)
 
 ------------------------------------------------------------
@@ -176,7 +193,6 @@ local function EnableAddon()
     DB.enabled = true
     UpdateButtonTexture()
     H4PMsg("Auto-confirm ENABLED", 0, 1, 0)
-    CheckPartyAndMaybeDisable()
 end
 
 local function DisableAddon()
@@ -188,6 +204,41 @@ end
 
 local function ToggleAddon()
     if enabled then DisableAddon() else EnableAddon() end
+end
+
+------------------------------------------------------------
+-- Hook LFTFrameMainButton click to enable addon
+------------------------------------------------------------
+local hookedMainButton -- remember last hooked reference
+local mainButtonHooked = false -- track if we've successfully hooked (performance optimization)
+EnsureMainButtonHook = function()
+    -- Skip if already hooked (avoid getglobal call)
+    if mainButtonHooked and hookedMainButton and hookedMainButton._h4pMainHooked then return end
+
+    local btn = getglobal("LFTFrameMainButton")
+    if not btn then return end
+
+    -- If already hooked this object, skip
+    if btn == hookedMainButton and btn._h4pMainHooked then
+        mainButtonHooked = true
+        return
+    end
+
+    -- Hook its OnClick (vanilla-style replace, preserving old if present)
+    local oldOnClick = btn.GetScript and btn:GetScript("OnClick") or nil
+    if btn.SetScript then
+        btn:SetScript("OnClick", function()
+            -- Call original handler first
+            if oldOnClick then oldOnClick() end
+            -- Detect click and set enabled to true
+            EnableAddon()
+            if DB.debug then H4PMsg("H4P: LFTFrameMainButton clicked, enabled set to true.") end
+        end)
+        btn._h4pMainHooked = true
+        hookedMainButton = btn
+        mainButtonHooked = true
+        if DB.debug then H4PMsg("H4P: Hooked OnClick on LFTFrameMainButton.") end
+    end
 end
 
 ------------------------------------------------------------
@@ -302,6 +353,9 @@ initFrame:SetScript("OnEvent", function()
 
     if event == "PLAYER_LOGIN" then
         enabled = DB.enabled and true or false
+        
+        -- Initialize party state tracking
+        wasInParty = GetNumPartyMembers and GetNumPartyMembers() > 0 or false
 
         CreateMinimapButton()
         UpdateButtonTexture()
@@ -318,9 +372,22 @@ initFrame:SetScript("OnEvent", function()
 
         -- Prime the hook as soon as the button exists (low-cost)
         EnsureOnShowHook()
+        
+        -- Try to hook LFTFrameMainButton
+        EnsureMainButtonHook()
     end
 
     if event == "PARTY_MEMBERS_CHANGED" then
-        CheckPartyAndMaybeDisable()
+        local inParty = GetNumPartyMembers and GetNumPartyMembers() > 0 or false
+        -- Only auto-disable when transitioning from "not in party" to "in party"
+        if inParty and not wasInParty then
+            if enabled then
+                enabled = false
+                DB.enabled = false
+                UpdateButtonTexture()
+                H4PMsg("Party detected → auto-confirm DISABLED for safety.", 1, 1, 0)
+            end
+        end
+        wasInParty = inParty
     end
 end)
